@@ -31,6 +31,10 @@ export function leaving(hint: string) {
   return MODES.findIndex(m => hint.startsWith(m.label.slice(m.label.indexOf(' ') + 1)))
 }
 
+export function after(left: number, bypass: boolean) {
+  return MODES.slice(left + 1).concat(MODES).find(m => bypass || m.id !== 'bypassPermissions')!.id
+}
+
 export function level(percent: number) {
   if (percent >= 90) return 'error'
   if (percent >= 75) return 'warning'
@@ -157,15 +161,18 @@ async function poll($: EngineInterface) {
 }
 
 let mode: string | null = null
+let bypass = false
 
 function track($: EngineInterface, next: string | undefined) {
   if (!next || next === mode) return
   mode = next
+  if (next === 'bypassPermissions') bypass = true
   $.ui.invalidate('ui.render')
 }
 
 async function initialMode($: EngineInterface) {
   const { stdout } = await $.process.run(['sh', '-c', 'ps -o args= -p $PPID'])
+  bypass = stdout.includes('--allow-dangerously-skip-permissions')
   const flag = stdout.match(/--permission-mode[ =](\S+)/)?.[1]
   if (flag) return flag
   if (stdout.includes('--dangerously-skip-permissions')) return 'bypassPermissions'
@@ -473,6 +480,7 @@ async function close($: EngineInterface) {
 export const register: Register = on => {
 
   mode = null
+  bypass = false
 
   on('classic.UserPromptSubmit', async ($, e, next) => {
     track($, e.permission_mode)
@@ -595,7 +603,7 @@ export const register: Register = on => {
       const filled = fill(percent, BAR)
       const color = level(percent)
       const left = leaving(e.props.hint)
-      if (left >= 0) track($, MODES[(left + 1) % MODES.length]!.id)
+      if (left >= 0) track($, after(left, bypass))
       else if (e.props.hint === '') track($, 'default')
       const shift = e.surface === 'terminal' ? offset(mode) : 0
 
