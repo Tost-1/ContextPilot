@@ -15,6 +15,8 @@ const account = atom({ plugin: 'context-pilot', key: 'account' } as const, null)
 
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 const POLL = 5 * 60_000
+export const USAGE_FILE = '.claude/context-pilot/usage.json'
+const RECORD = 60_000
 
 export const BAR = 20
 const METER = 5
@@ -124,8 +126,32 @@ async function count($: EngineInterface, breakdown: 'summary' | 'full') {
   return (await $.session.usage({ breakdown })).context.breakdown?.totalTokens
 }
 
+let home: string | undefined
+let recordedAt = -Infinity
+let recorded = ''
+
+// Writes the account's rate-limit windows to a file in the home folder, so the session's own model (or a script) can read them without the person typing /usage.
+async function record($: EngineInterface, limits: { kind: string; percentUsed: number; resetsAt?: string }[]) {
+  const windowOf = (kind: string) => limits.find(r => r.kind === kind)
+  const five = windowOf('five_hour')
+  const week = windowOf('seven_day')
+  const fiveHour = five?.percentUsed ?? report?.fiveHour
+  const weekly = week?.percentUsed ?? report?.week
+  if (fiveHour === undefined && weekly === undefined) return
+  const body = { fiveHour: { percentUsed: fiveHour, resetsAt: five?.resetsAt }, week: { percentUsed: weekly, resetsAt: week?.resetsAt } }
+  const key = JSON.stringify(body)
+  const now = await $.clock.now()
+  if (key === recorded && now - recordedAt < RECORD) return
+  home ??= (await $.process.run(['sh', '-c', 'printf %s "$HOME"'])).stdout.trim()
+  if (!home.startsWith('/')) return
+  recorded = key
+  recordedAt = now
+  await $.fs.write(`${home}/${USAGE_FILE}`, `${JSON.stringify({ updatedAt: new Date(now).toISOString(), ...body }, null, 2)}\n`)
+}
+
 async function refresh($: EngineInterface) {
   const { context, cost, rateLimits } = await $.session.usage()
+  record($, rateLimits ?? []).catch(() => undefined)
   const tokens = context.tokens === undefined ? (seed ?? (await count($, 'full'))) : ((await count($, 'summary')) ?? context.tokens)
   const windowOf = (kind: string) => (rateLimits ?? []).find(r => r.kind === kind)?.percentUsed
   const next: Usage | null =
